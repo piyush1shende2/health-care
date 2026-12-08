@@ -1,3 +1,10 @@
+# Healthcare Connect
+
+[![Live demo](https://img.shields.io/badge/Live%20demo-Open%20the%20app-22c55e?style=for-the-badge)](https://health-care-g4uk.onrender.com)
+[![Admin](https://img.shields.io/badge/Admin-Sign%20in-6366f1?style=for-the-badge)](https://health-care-g4uk.onrender.com/admin/login)
+
+> Demo hosted on a free plan: the first visit can take up to a minute to wake up, and data resets on restart.
+
 # Healthcare Connect (Phase 1 simulation)
 
 Light glass-style UI. All modules work as a SIMULATION: data is sample data
