@@ -6,10 +6,36 @@ import { authRoutes } from "./routes/auth.js";
 import { verifyRoutes } from "./routes/verify.js";
 import { profileRoutes } from "./routes/profiles.js";
 import { adminRoutes } from "./routes/admin.js";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 
 const startedAt = Date.now();
+const DIST = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "dist");   // output of `npm run build`
+const MIME = { ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".json": "application/json", ".svg": "image/svg+xml",
+  ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp", ".ico": "image/x-icon", ".mp4": "video/mp4", ".webm": "video/webm", ".woff2": "font/woff2", ".woff": "font/woff", ".txt": "text/plain" };
 
-// Friendly status page shown at http://localhost:4000/ (the API itself lives under /api/v1/...).
+// Serves the built website (dist/) with single-page-app fallback, including Range requests so videos can seek.
+function serveStatic(req, res, urlPath) {
+  let file;
+  try { file = path.join(DIST, decodeURIComponent(urlPath)); } catch { res.writeHead(400); return res.end(); }
+  if (file !== DIST && !file.startsWith(DIST + path.sep)) { res.writeHead(403); return res.end(); }   // block ../ tricks
+  if (!fs.existsSync(file) || fs.statSync(file).isDirectory()) file = path.join(DIST, "index.html");   // React Router pages
+  const ext = path.extname(file).toLowerCase(), size = fs.statSync(file).size;
+  const headers = { "Content-Type": MIME[ext] || "application/octet-stream", "X-Content-Type-Options": "nosniff", "Accept-Ranges": "bytes",
+    "Cache-Control": file.includes(`${path.sep}assets${path.sep}`) ? "public, max-age=31536000, immutable" : "no-cache" };
+  const m = /^bytes=(\d*)-(\d*)$/.exec(req.headers.range || "");
+  if (m && (m[1] || m[2])) {
+    const start = m[1] ? Number(m[1]) : size - Number(m[2]), end = m[1] && m[2] ? Math.min(Number(m[2]), size - 1) : size - 1;
+    if (start >= size || start > end) { res.writeHead(416, { "Content-Range": `bytes */${size}` }); return res.end(); }
+    res.writeHead(206, { ...headers, "Content-Range": `bytes ${start}-${end}/${size}`, "Content-Length": end - start + 1 });
+    return fs.createReadStream(file, { start, end }).pipe(res);
+  }
+  res.writeHead(200, { ...headers, "Content-Length": size });
+  fs.createReadStream(file).pipe(res);
+}
+
+// Friendly status page (http://localhost:4000/ in development, /status once the website is built).
 function statusPage(config) {
   const env = config.isProd ? "Production" : "Development";
   const mins = Math.floor((Date.now() - startedAt) / 60000);
@@ -47,11 +73,11 @@ function statusPage(config) {
     <dt>Uptime</dt><dd>${up}</dd>
   </dl>
   <div class="row">
-    <a class="btn" href="http://localhost:5173" target="_blank" rel="noreferrer">Open user website</a>
-    <a class="btn ghost" href="http://localhost:5173/admin/login" target="_blank" rel="noreferrer">Open admin website</a>
+    <a class="btn" href="/" target="_blank" rel="noreferrer">Open user website</a>
+    <a class="btn ghost" href="/admin/login" target="_blank" rel="noreferrer">Open admin website</a>
     <a class="btn ghost" href="/api/v1/health">API health check</a>
   </div>
-  <small>This page is only a status screen. The website itself runs on port 5173 (npm run dev).</small>
+  <small>Status screen only. In development the website runs on port 5173 (npm run dev).</small>
 </main></body></html>`;
 }
 
@@ -66,17 +92,25 @@ export function createApp(overrides = {}) {
   router.add("GET", "/api/v1/health", () => ({ ok: true }));
   const server = createServer({ router, config, limiter: makeLimiter(config.rateLimit) });
 
-  // Serve the status page for GET "/" and hand every other request to the normal API handler.
+  // Routing in front of the API:
+  //  - /api/...             -> the API (unchanged)
+  //  - website built (dist) -> serve the website; the status page moves to /status
+  //  - not built (dev)      -> status page at "/"
   const apiHandler = server.listeners("request")[0];
   server.removeAllListeners("request");
+  const hasSite = () => fs.existsSync(path.join(DIST, "index.html"));
   server.on("request", (req, res) => {
-    const path = (req.url || "").split("?")[0];
-    if (req.method === "GET" && (path === "/" || path === "/index.html")) {
-      res.writeHead(200, {
-        "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff",
-        "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'",
-      });
-      return res.end(statusPage(config));
+    const urlPath = (req.url || "").split("?")[0];
+    const isGet = req.method === "GET" || req.method === "HEAD";
+    if (isGet && !urlPath.startsWith("/api/")) {
+      if (urlPath === "/status" || (urlPath === "/" && !hasSite())) {
+        res.writeHead(200, {
+          "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff",
+          "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'",
+        });
+        return res.end(statusPage(config));
+      }
+      if (hasSite()) return serveStatic(req, res, urlPath);
     }
     return apiHandler(req, res);
   });
