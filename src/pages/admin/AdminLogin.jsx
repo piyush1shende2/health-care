@@ -1,12 +1,16 @@
 import PasswordInput from "../../components/PasswordInput.jsx";
-import { useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { useEffect, useState } from "react";
+import { Link, useNavigate } from "react-router-dom";
 import { adminApi } from "../../auth/api.js";
 
 // Not linked from the public site. Admin sign-in always needs a password AND an authenticator code.
 export default function AdminLogin() {
   const nav = useNavigate();
   const [f, setF] = useState({ identifier: "", password: "", mfa_code: "" }), [stage, setStage] = useState("creds"), [enr, setEnr] = useState(null), [err, setErr] = useState(""), [mode, setMode] = useState("login"), [rec, setRec] = useState({ email: "", token: "", new_password: "", confirm_password: "", mfa_code: "" }), [info, setInfo] = useState("");
+  
+  const [setupOpen, setSetupOpen] = useState(false);
+  useEffect(() => { adminApi.get("/admin/setup/status").then((r) => setSetupOpen(!!r.open)).catch(() => {}); }, []);
+  
   const done = (r) => { adminApi.setToken(r.access_token); nav("/admin"); };
   const submit = async (e) => {
     e.preventDefault(); setErr("");
@@ -48,6 +52,7 @@ export default function AdminLogin() {
             <button type="button" className="btn ghost sm" onClick={() => setMode("login")}>Back</button>
           </form>
         )}
+                {setupOpen && <p className="sub" style={{ fontSize: 13 }}>No administrator exists yet. <Link to="/admin/setup">Create the administrator account</Link> (one time only).</p>}
         <p className="sub" style={{ fontSize: 12 }}>Simulation mode: email and password are enough. An authenticator is only needed in production.</p>
       </div>
     </div>

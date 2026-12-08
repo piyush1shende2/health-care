@@ -1,6 +1,9 @@
 import { loadConfig } from "./config.js";
 import { openDb } from "./db.js";
 import { createRouter, createServer, makeLimiter } from "./lib/http.js";
+
+import { randomToken } from "./lib/crypto.js";
+
 import { seedRoles, bootstrapSuperAdmin } from "./services/seed.js";
 import { authRoutes } from "./routes/auth.js";
 import { verifyRoutes } from "./routes/verify.js";
@@ -87,6 +90,11 @@ export function createApp(overrides = {}) {
   const app = { config, db };
   seedRoles(app);
   const bootstrap = bootstrapSuperAdmin(app);
+
+    // Key that unlocks /admin/setup while no administrator exists. Production needs ADMIN_SETUP_KEY; development prints a random one.
+  const noAdmin = !db.prepare("SELECT 1 FROM admin_accounts").get();
+  app.setupKey = noAdmin ? (config.adminSetupKey || (config.isProd ? "" : randomToken(9))) : "";
+
   const router = createRouter();
   for (const r of [authRoutes, verifyRoutes, profileRoutes, adminRoutes]) r(app, router);
   router.add("GET", "/api/v1/health", () => ({ ok: true }));
@@ -114,5 +122,5 @@ export function createApp(overrides = {}) {
     }
     return apiHandler(req, res);
   });
-  return { app, server, bootstrap };
+    return { app, server, bootstrap, setupKey: app.setupKey, setupKeyGenerated: !config.adminSetupKey && !!app.setupKey };
 }

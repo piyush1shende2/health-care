@@ -34,7 +34,7 @@ export function seedRoles(app) {
 // The one Super Admin is created from deployment configuration, never from a public form and never from a hard-coded password.
 export function bootstrapSuperAdmin(app) {
   const { db, config } = app;
-  if (db.prepare("SELECT 1 FROM admin_accounts WHERE is_super=1").get()) return "exists";
+  if (db.prepare("SELECT 1 FROM admin_accounts").get()) return "exists";   // single-admin policy: never create a second one
   if (!config.superAdminEmail || !config.superAdminPassword) return "not-configured";
   checkPassword(config.superAdminPassword, { email: config.superAdminEmail });
   const id = uuid();

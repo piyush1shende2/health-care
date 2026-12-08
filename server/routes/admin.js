@@ -1,7 +1,7 @@
-import { uuid, hashPassword, verifyPassword, DUMMY_HASH, randomToken, sha256, hmac, encrypt, decrypt, newTotpSecret, verifyTotp, signToken, verifyToken } from "../lib/crypto.js";
+import { uuid, hashPassword, verifyPassword, DUMMY_HASH, randomToken, sha256, hmac, safeEqual, encrypt, decrypt, newTotpSecret, verifyTotp, signToken, verifyToken } from "../lib/crypto.js";
 import { tx, now } from "../db.js";
 import { bad, created, forbidden, notFound, unauthorized, HttpError } from "../lib/http.js";
-import { str, normEmail, checkPassword } from "../lib/validate.js";
+import { str, normEmail, normMobile, normDob, checkPassword, parseAddress } from "../lib/validate.js";
 import { audit, verifyAuditChain, notify, secEvent, deliver, startSession, issueTokens, rotateRefresh, revokeAdminSessions, revokeUserSessions, requireAdmin, checkLockout, recordAttempt } from "../services/core.js";
 import { ADMIN_PERMISSIONS } from "../services/seed.js";
 import { readDoc } from "./verify.js";
@@ -360,30 +360,47 @@ export function adminRoutes(app, { add }) {
   // ================= Controlled administrator invitations (no public signup) =================
   add("GET", "/api/v1/admin/admins", P("admins.manage"), () => ({ admins: db.prepare("SELECT id,admin_code,email,name,is_super,status,mfa_enabled FROM admin_accounts").all().map((a) => ({ ...a,
     permissions: db.prepare("SELECT permission FROM admin_permissions WHERE admin_id=?").all(a.id).map((x) => x.permission) })) }));
-  add("POST", "/api/v1/admin/admins/invite", P("admins.manage"), (ctx) => {
-    const email = normEmail(ctx.body.email, false), perms = ctx.body.permissions;
-    if (!Array.isArray(perms) || !perms.length || perms.some((x) => !ADMIN_PERMISSIONS.includes(x) || x === "admins.manage")) throw bad("Choose valid permissions (admins.manage cannot be delegated)", "VALIDATION");
-    const token = randomToken(32);
-    db.prepare("INSERT INTO admin_invitations (id,email,permissions,token_hash,invited_by,expires_at) VALUES (?,?,?,?,?,?)").run(uuid(), email, JSON.stringify(perms), sha256(token), ctx.admin.id, isoIn(48 * 3600e3));
-    audit(app, { actorType: "ADMIN", actorId: ctx.admin.id, action: "ADMIN_INVITED", targetType: "ADMIN_INVITE", targetId: email, detail: { permissions: perms }, ip: ctx.ip });
-    const d = deliver(app, { channel: "EMAIL", to: email, subject: "Healthcare Connect administrator invitation", body: `Accept: ${config.appUrl}/admin/accept-invite?token=${token}` });
-    return created(d.dev ? { ok: true, dev_only: { token } } : { ok: true });
+  // Single-administrator policy: inviting or creating additional admins is disabled (also blocked by a database trigger).
+  const single = () => { throw forbidden("This system allows only one administrator account", "SINGLE_ADMIN"); };
+  add("POST", "/api/v1/admin/admins/invite", P("admins.manage"), single);
+  add("POST", "/api/v1/admin/auth/accept-invite", single);
+  // ================= One-time administrator setup (exactly one administrator can ever be created) =================
+  const adminExists = () => !!db.prepare("SELECT 1 FROM admin_accounts").get();
+  add("GET", "/api/v1/admin/setup/status", () => ({ open: !adminExists() && !!app.setupKey }));
+  add("POST", "/api/v1/admin/setup", (ctx) => {
+    ctx.limiter("admin-setup", ctx.ip, 10, 15 * 60e3);
+    if (adminExists()) throw forbidden("This system allows only one administrator account", "SINGLE_ADMIN");
+    if (!app.setupKey) throw forbidden("Administrator setup is disabled on this server.", "SETUP_DISABLED");
+    const b = ctx.body;
+    if (!safeEqual(sha256(String(b.setup_key || "").trim()), sha256(app.setupKey))) throw forbidden("Incorrect setup key", "SETUP_KEY");
+    const name = str(b.full_name, "Full name", { min: 2, max: 120 });
+    const email = normEmail(b.email, false), mobile = normMobile(b.mobile);
+    const dob = normDob(b.dob), addr = parseAddress(b), lang = str(b.preferred_language, "Preferred language", { optional: true, max: 40 });
+    if (b.consent_privacy !== true) throw bad("You must accept the privacy terms", "CONSENT_REQUIRED");
+    if (b.password !== b.confirm_password) throw bad("Passwords do not match", "VALIDATION");
+    checkPassword(b.password, { mobile, email, name });
+    const proof = (kind, value) => {
+      const p = verifyToken(b[kind.toLowerCase() + "_proof"], config.jwtSecret);
+      return !!(value && p && p.k === kind && p.h === hmac(config.otpPepper, kind + ":" + value));
+    };
+    if (!proof("EMAIL", email)) throw bad("Verify the administrator email with the code first", "EMAIL_NOT_VERIFIED");
+    const mobileOk = proof("MOBILE", mobile);
+    const cols = ["id", "admin_code", "email", "name", "password_hash", "is_super", "password_changed_at", "dob", "mobile", "mobile_verified_at", "email_verified_at", "preferred_language",
+      "country", "state", "district", "city_village", "locality", "pincode", "address_line", "latitude", "longitude"];
+    const id = uuid(), t = now();
+    const vals = [id, "HC-ADMIN-0001", email, name, hashPassword(b.password), 1, t, dob, mobile, mobileOk ? t : null, t, lang,
+      addr.country, addr.state, addr.district, addr.city_village, addr.locality, addr.pincode, addr.address_line, addr.latitude, addr.longitude];
+    try {
+      tx(db, () => {
+        db.prepare(`INSERT INTO admin_accounts (${cols.join(",")}) VALUES (${cols.map(() => "?").join(",")})`).run(...vals);
+        audit(app, { actorType: "SYSTEM", action: "ADMIN_CREATED_VIA_SETUP", targetType: "ADMIN", targetId: id, ip: ctx.ip });
+      });
+    } catch (e) {
+      if (/Only one administrator/i.test(String(e.message))) throw forbidden("This system allows only one administrator account", "SINGLE_ADMIN");
+      throw e;
+    }
+    app.setupKey = "";   // setup is closed for good
+    return created({ ok: true, admin_code: "HC-ADMIN-0001", email, message: "Administrator account created. You can sign in now." });
   });
-  add("POST", "/api/v1/admin/auth/accept-invite", (ctx) => {
-    ctx.limiter("admin-invite", ctx.ip, 10, 3600e3);
-    const inv = db.prepare("SELECT * FROM admin_invitations WHERE token_hash=? AND accepted_at IS NULL AND expires_at>?").get(sha256(String(ctx.body.token || "")), now());
-    if (!inv) throw bad("This invitation is invalid or has expired", "INVALID_TOKEN");
-    if (ctx.body.password !== ctx.body.confirm_password) throw bad("Passwords do not match", "VALIDATION");
-    checkPassword(ctx.body.password, { email: inv.email });
-    const id = uuid();
-    tx(db, () => {
-      const n = db.prepare("SELECT COUNT(*)+1 n FROM admin_accounts").get().n;
-      db.prepare("INSERT INTO admin_accounts (id,admin_code,email,name,password_hash,is_super,password_changed_at) VALUES (?,?,?,?,?,0,?)").run(id, "HC-ADMIN-" + String(n).padStart(4, "0"), inv.email, str(ctx.body.name, "Name", { max: 100 }), hashPassword(ctx.body.password), now());
-      for (const p of J(inv.permissions, [])) db.prepare("INSERT INTO admin_permissions VALUES (?,?)").run(id, p);
-      db.prepare("UPDATE admin_invitations SET accepted_at=? WHERE id=?").run(now(), inv.id);
-      audit(app, { actorType: "ADMIN", actorId: id, action: "ADMIN_INVITE_ACCEPTED", targetType: "ADMIN", targetId: id, ip: ctx.ip });
-    });
-    return created({ ok: true });
-  });
-  void hmac; void revokeUserSessions;
+  void revokeUserSessions;
 }

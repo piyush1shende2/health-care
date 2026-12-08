@@ -43,6 +43,10 @@ export function loadConfig(overrides = {}) {
     appUrl: env.APP_URL || "http://localhost:5173",
     allowedOrigins: (env.ALLOWED_ORIGINS || "http://localhost:5173,http://localhost:4000").split(","),
     superAdminEmail: env.SUPER_ADMIN_EMAIL || "",
+    
+        // One-time key needed on the /admin/setup page. If unset in development, a random one is printed in the server console at start-up.
+    adminSetupKey: env.ADMIN_SETUP_KEY || "",
+
     superAdminPassword: env.SUPER_ADMIN_PASSWORD || "",
     otp: { ttlMs: 10 * 60e3, maxAttempts: 5, resendCooldownMs: 30e3, maxPerHour: 5 },
     emailToken: { ttlMs: 10 * 60e3, maxPerHour: 5 },

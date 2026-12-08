@@ -22,7 +22,7 @@ import Register from "./pages/account/Register.jsx";
 import Dashboard from "./pages/account/Dashboard.jsx";
 import { ForgotPassword, ResetPassword, VerifyEmail } from "./pages/account/Recovery.jsx";
 import AdminLogin from "./pages/admin/AdminLogin.jsx";
-import AdminApp from "./pages/admin/AdminApp.jsx";
+import AdminSetup from "./pages/admin/AdminSetup.jsx";
 import NotFound from "./pages/NotFound.jsx";
 
 export default function App() {
@@ -33,6 +33,7 @@ export default function App() {
       <Route element={<Layout />}>
         <Route index element={<Home />} />
         <Route path="find" element={<Find />} />
+        <Route path="admin/setup" element={<AdminSetup />} />
         <Route path="emergency" element={<Emergency />} />
         <Route path="ambulance" element={<Ambulance />} />
         <Route path="rural" element={<Rural />} />

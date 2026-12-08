@@ -9,7 +9,7 @@
     "preview": "vite preview",
     "server": "node server/index.js",
     "start": "node server/index.js",
-    "test": "node --test server/test/api.test.js server/test/simulation.test.js",
+    "test": "node --test server/test/api.test.js server/test/simulation.test.js server/test/admin-setup.test.js",
     "admin:reset-password": "node server/cli.js admin-reset-password",
     "admin:reset-mfa": "node server/cli.js admin-reset-mfa"
   },
